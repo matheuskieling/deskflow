@@ -1,0 +1,65 @@
+# Fork-only workflow: builds just the Ubuntu 26.04 x86_64 .deb for patched
+# branches (fix/**). The upstream CI only runs on master, tags and PRs, and
+# builds every platform. Mirrors the debian-like path of main-build in
+# continuous-integration.yml, reusing its composite actions.
+
+name: Build Ubuntu .deb
+
+on:
+  push:
+    branches: ["fix/**"]
+  workflow_dispatch:
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+  CMAKE_CONFIGURE: "cmake -Bbuild -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON"
+
+jobs:
+  ubuntu-deb:
+    name: ubuntu-26.04-x86_64
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 30
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Install Git on Container
+        run: apt update -qqq > /dev/null && apt install -qqq -y git devscripts > /dev/null
+
+      # Gets the tags, so git describe (and the package version) works.
+      - name: Fancy Checkout
+        uses: sithlord48/fancy-checkout@v2
+
+      - name: Install dependencies
+        uses: ./.github/actions/install-dependencies
+        with:
+          like: debian
+
+      - name: Get version
+        uses: ./.github/actions/get-version
+
+      - name: Configure
+        run: ${{ env.CMAKE_CONFIGURE }} -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DPACKAGE_VERSION_LABEL="${{ env.DESKFLOW_PACKAGE_VERSION }}"
+
+      - name: Build
+        run: cmake --build build --config Release -j8 --target package
+
+      # The fix ships with a unit test that fails without it.
+      - name: EiKeyState unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build/src/unittests --output-on-failure -R EiKeyState
+
+      - name: Test package
+        uses: ./.github/actions/test-package
+        with:
+          like: debian
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: deskflow-ubuntu-26.04-x86_64
+          path: ${{ github.workspace }}/build/deskflow[-_]*.*
